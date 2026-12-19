@@ -1,0 +1,193 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Task Pilot · 任务路由</title>
+  <script src="_magpie/bridge.js"></script>
+  <link rel="stylesheet" href="style.css">
+  <script src="engine.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="5" cy="12" r="2.1"/>
+          <circle cx="19" cy="5.5" r="2.1"/>
+          <circle cx="19" cy="12" r="2.1"/>
+          <circle cx="19" cy="18.5" r="2.1"/>
+          <path d="M7.1 12h9.8"/>
+          <path d="M7.1 12c4.4 0 3.7-6.5 9.8-6.5"/>
+          <path d="M7.1 12c4.4 0 3.7 6.5 9.8 6.5"/>
+        </svg>
+      </span>
+      <div class="brand-copy">
+        <h1 class="brand-title">Task Pilot</h1>
+        <p class="brand-subtitle">多模型任务分工 · 思考强度路由</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <span class="save-status" id="saveStatus" aria-live="polite"></span>
+      <span class="status-pill" id="liveStatus"><span class="dot" aria-hidden="true"></span><span id="liveStatusText">读取中</span></span>
+      <button class="icon-button" id="refreshBtn" type="button" aria-label="重新读取配置" title="重新读取配置">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M20 11a8.1 8.1 0 0 0-14-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 14 4.9L20 16"/><path d="M20 20v-4h-4"/>
+        </svg>
+        <span class="sr-only">重新读取配置</span>
+      </button>
+    </div>
+  </header>
+
+  <div id="loadingState" class="state-view"><p>正在读取 Task Pilot 配置…</p></div>
+  <div id="errorState" class="state-view" hidden>
+    <p id="errorMessage">读取配置失败。</p>
+    <button class="quiet-button" id="retryBtn" type="button">重试</button>
+  </div>
+
+  <div id="appContent" hidden>
+    <nav class="tabs" role="tablist" aria-label="Task Pilot 设置区域">
+      <button class="tab active" id="tab-roles" data-tab="roles" role="tab" aria-controls="panel-roles" aria-selected="true" type="button">分工与强度 <span class="tab-count" id="rolesBadge">10</span></button>
+      <button class="tab" id="tab-preview" data-tab="preview" role="tab" aria-controls="panel-preview" aria-selected="false" type="button">规则预览</button>
+      <button class="tab" id="tab-settings" data-tab="settings" role="tab" aria-controls="panel-settings" aria-selected="false" type="button">路由设置 <span class="tab-count" id="catalogBadge">0</span></button>
+    </nav>
+
+    <main>
+      <section class="panel active" id="panel-roles" data-panel="roles" role="tabpanel" aria-labelledby="tab-roles">
+        <div class="panel-header">
+          <div>
+            <h2>任务分工与思考强度</h2>
+            <p>客户端选中 <code class="inline-code">group/task-pilot</code> 时生效。每种任务可单独指定模型与思考强度。</p>
+          </div>
+          <div class="panel-actions">
+            <button class="quiet-button" id="applyRecommendedEfforts" type="button">套用推荐强度</button>
+            <button class="quiet-button" id="clearAllEfforts" type="button">全部跟随客户端</button>
+          </div>
+        </div>
+
+        <section class="surface">
+          <div class="role-table-head" aria-hidden="true">
+            <span>任务角色</span>
+            <span>路由模型</span>
+            <span>思考强度</span>
+          </div>
+          <div class="role-list" id="roleList"></div>
+          <div class="list-footer">
+            <span>候选模型 <strong id="catalogCount">0</strong> 个 · 变更自动保存（约 1 秒生效）</span>
+            <span class="footer-hint" id="catalogHint">新增模型后运行 node setup.mjs refresh 同步列表</span>
+          </div>
+        </section>
+      </section>
+
+      <section class="panel" id="panel-preview" data-panel="preview" role="tabpanel" aria-labelledby="tab-preview" hidden>
+        <div class="panel-header">
+          <div>
+            <h2>实时路由预览</h2>
+            <p>输入一条真实任务，本地模拟中间件分类结果、目标模型与思考强度（不消耗额度）。</p>
+          </div>
+        </div>
+
+        <section class="surface surface-pad">
+          <label class="field-label" for="previewInput">测试任务文本</label>
+          <input class="text-input" id="previewInput" type="text" value="给订单接口补一组集成测试" maxlength="8192" autocomplete="off" placeholder="例如：帮我构思一个高并发订单架构，或 [前端] 调整弹窗样式">
+          <div class="chip-row" id="sampleChips" aria-label="示例任务"></div>
+
+          <div class="preview-card" id="previewCard">
+            <div class="preview-metric">
+              <span class="preview-k">命中分工</span>
+              <span class="preview-v" id="pvRole">—</span>
+            </div>
+            <div class="preview-metric">
+              <span class="preview-k">命中依据</span>
+              <span class="preview-v" id="pvReason">—</span>
+            </div>
+            <div class="preview-metric">
+              <span class="preview-k">目标模型</span>
+              <span class="preview-v mono" id="pvModel">—</span>
+            </div>
+            <div class="preview-metric">
+              <span class="preview-k">思考强度</span>
+              <span class="preview-v" id="pvEffort">—</span>
+            </div>
+          </div>
+          <p class="preview-note" id="pvNote"></p>
+        </section>
+      </section>
+
+      <section class="panel" id="panel-settings" data-panel="settings" role="tabpanel" aria-labelledby="tab-settings" hidden>
+        <div class="settings-grid">
+          <div class="stack">
+            <section class="surface surface-pad">
+              <h2>路由开关</h2>
+              <p class="section-note">控制 Task Pilot 中间件在 Magpie 网关上的介入行为。</p>
+              <div class="setting-list">
+                <div class="setting-row">
+                  <div class="setting-copy">
+                    <span class="setting-label" id="enabledLabel">自动选模</span>
+                    <span class="setting-hint">关闭后 group/task-pilot 退回 Magpie 原生顺序路由。</span>
+                  </div>
+                  <button class="toggle" id="enabledToggle" type="button" role="switch" aria-labelledby="enabledLabel" aria-pressed="true" aria-checked="true"><span class="sr-only">切换自动选模</span></button>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-copy">
+                    <span class="setting-label" id="followPlanLabel">跟随计划切换</span>
+                    <span class="setting-hint">读取 Agent 当前唯一进行中的待办步骤，在同轮任务内自动换模型。</span>
+                  </div>
+                  <button class="toggle" id="followPlanToggle" type="button" role="switch" aria-labelledby="followPlanLabel" aria-pressed="false" aria-checked="false"><span class="sr-only">切换跟随计划</span></button>
+                </div>
+                <div class="setting-row">
+                  <div class="setting-copy">
+                    <span class="setting-label" id="logLabel">路由日志</span>
+                    <span class="setting-hint">仅在 Magpie 日志中记录命中的分工、目标模型与思考强度。</span>
+                  </div>
+                  <button class="toggle" id="logToggle" type="button" role="switch" aria-labelledby="logLabel" aria-pressed="false" aria-checked="false"><span class="sr-only">切换路由日志</span></button>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <div class="stack">
+            <section class="surface surface-pad">
+              <h2>当前状态</h2>
+              <p class="section-note">在客户端选择入口模型后即可按下方统计自动调度。</p>
+              <div class="stat-grid">
+                <div class="stat"><span class="stat-value" id="statConfigured">0</span><span class="stat-label">已配分工</span></div>
+                <div class="stat"><span class="stat-value" id="statEfforts">0</span><span class="stat-label">指定强度</span></div>
+                <div class="stat"><span class="stat-value" id="statCatalog">0</span><span class="stat-label">候选模型</span></div>
+                <div class="stat"><span class="stat-value" id="statUnique">0</span><span class="stat-label">参与模型</span></div>
+              </div>
+              <div class="route-summary">
+                <div class="route-summary-row"><span class="route-label">网关入口 ID</span><span class="route-value mono">group/task-pilot</span></div>
+                <div class="route-summary-row"><span class="route-label">OpenCode 模型 ID</span><span class="route-value mono">magpie/group/task-pilot</span></div>
+              </div>
+              <div class="surface-action">
+                <span>直接选其他模型时插件不介入。</span>
+                <button class="text-button" id="openRolesBtn" type="button">配置分工</button>
+              </div>
+            </section>
+
+            <section class="surface surface-pad">
+              <h2>手动标签覆盖</h2>
+              <p class="section-note">消息开头写标签可强制指定本轮分工，优先级高于自动分类和计划步骤。</p>
+              <div class="tag-grid" id="tagGrid"></div>
+            </section>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<div class="picker-menu" id="sharedPickerMenu" hidden role="dialog" aria-label="选择模型">
+  <div class="picker-search">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+    <input id="sharedPickerSearch" type="search" placeholder="搜索模型或输入 provider/model…" autocomplete="off" aria-label="搜索模型">
+  </div>
+  <div class="picker-options" id="sharedPickerOptions" role="listbox" aria-label="模型选项"></div>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

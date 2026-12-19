@@ -1,0 +1,30 @@
+{
+  "name": "magpie-task-pilot",
+  "version": "1.2.1",
+  "description": "按编程任务自动切换 Magpie 模型与思考强度，提供与 Magpie 风格一致的插件标签页。",
+  "type": "module",
+  "engines": { "magpie": ">=0.1.6743", "node": ">=20" },
+  "files": ["router.mjs", "setup.mjs", "page", "test", "README.md"],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "setup": "node setup.mjs install",
+    "smoke": "node test/gateway.mjs"
+  },
+  "keywords": ["magpie-plugin", "magpie-middleware", "model-routing", "reasoning-effort"],
+  "magpie": {
+    "middleware": "./router.mjs",
+    "page": {
+      "title": "Task Pilot",
+      "titles": { "zh": "任务路由", "zh-TW": "任務路由" },
+      "file": "page/index.html",
+      "icon": "page/icon.svg"
+    },
+    "options": {
+      "enabled": true,
+      "followPlan": false,
+      "log": false,
+      "models": {},
+      "efforts": {}
+    }
+  }
+}
