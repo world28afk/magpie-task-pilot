@@ -19,9 +19,10 @@ const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, TEMP: 
   XDG_CACHE_HOME: join(home, '.cache'), NO_PROXY: host }
 const seen = []
 const ids = ['gpt-local', 'deepseek-flash', 'gemini-helium', 'claude-opus', 'claude-sonnet']
+const listed = [...ids, 'hidden-extra']
 const vendor = createServer(async (req, res) => {
   res.setHeader('Content-Type', 'application/json')
-  if (req.method === 'GET') return res.end(JSON.stringify({ object: 'list', data: ids.map(id => ({ id, object: 'model' })) }))
+  if (req.method === 'GET') return res.end(JSON.stringify({ object: 'list', data: listed.map(id => ({ id, object: 'model' })) }))
   let data = ''
   for await (const chunk of req) data += chunk
   const body = JSON.parse(data)
@@ -64,12 +65,16 @@ try {
   const reserve = createServer()
   env.MAGPIE_ADDR = await listen(reserve)
   reserve.close()
+  const reservePage = createServer()
+  env.TASK_PILOT_SERVICE_PORT = (await listen(reservePage)).split(':')[1]
+  reservePage.close()
   const url = `http://${env.MAGPIE_ADDR}/v1`
   await promisify(execFile)(binary, ['provider', 'add', 'demo', `url=http://${addr}/v1`, 'key=localtest', 'models=' + ids.join(',')], { env, cwd: home, timeout: 15000 })
   console.log(setup('install'))
   const options = JSON.parse(cli('plugin', 'options', root))
   assert.equal(options.models.frontend, 'demo/gemini-helium')
   assert.equal(options.catalog[0].id, 'demo/gpt-local')
+  assert.ok(options.catalog.some(item => item.id === 'demo/hidden-extra'), JSON.stringify(options.catalog.map(i => i.id)))
   assert.ok(Object.values(options.efforts).every(effort => effort === '' || typeof effort === 'string'))
   const planEffort = options.efforts.plan
   const frontEffort = options.efforts.frontend

@@ -7,6 +7,9 @@
 - **分工与强度**：10 种任务分工（构思、调研、编辑、前端、后端、排错、测试、审核、文档、通用）。每行左边选择模型，右边直接选择思考强度。修改自动保存，约 1 秒生效。模型选择器支持搜索、按供应商分组、显示模型支持的强度档位数量，也支持输入自定义 `provider/model` 或 `group/id`。
 - **规则预览**：输入一条任务本地模拟分类，不消耗任何模型额度，实时显示命中分工、依据、目标模型与思考强度。
 - **路由设置**：自动选模 / 跟随计划切换 / 路由日志开关，以及状态统计、手动标签示例。支持「套用推荐强度」和「全部跟随客户端」。
+- **右上角刷新**：重新扫描 Magpie 当前已安装供应商的模型（包含 `not shown` 未暴露模型），同步新模型的名称、分组与思考强度档位并写回配置，无需运行命令或重启 Magpie。刷新期间按钮会显示旋转状态，完成后给出提示。
+
+页面由插件内置的本机轻量服务提供（默认 `127.0.0.1:3438`，可在插件选项用 `servicePort` 覆盖）。它只监听回环地址，接口通过页面内随机令牌校验；模型目录刷新复用 `setup.mjs refresh`，页面保存通过 Magpie CLI 写入插件选项。
 
 ## 思考强度
 
@@ -25,7 +28,7 @@
 
 ## 安装和同步目录
 
-安装脚本需要 Node.js 20+ 和 PATH 中的 Magpie CLI。已用 Windows 版 Magpie 0.1.6743、Node.js 24.13.0 验证。运行时只需要 Magpie 内置 JS 中间件和页面桥接（`_magpie/bridge.js`），无第三方依赖，不另开端口。
+安装脚本需要 Node.js 20+ 和 PATH 中的 Magpie CLI。已用 Windows 版 Magpie 0.1.6743、Node.js 24.13.0 验证。运行时使用 Magpie 内置 JS 中间件、原生 `main` 插件入口和回环服务，无第三方依赖。插件页面打开后会从 Magpie 标签页跳转到本机服务页面。
 
 在包含 `setup.mjs` 的目录执行。使用压缩包时先解压并进入 `package` 目录。安装后保留目录，Magpie 直接加载其中文件。
 
@@ -37,7 +40,7 @@ magpie group task-pilot
 
 脚本从 `magpie models` 读取模型名称、供应商分组与支持的思考强度档位，按名称匹配初始分工与推荐强度，创建 `group/task-pilot` 入口，保留客户端默认模型。若当前是上一版创建了 `group/task-pilot-*` 分工组的配置，会自动把这些组里选中的模型迁移回页面配置并清理旧的独立分工组。
 
-更换供应商或新增模型后，在原目录运行 `node setup.mjs refresh`，会刷新页面里的候选模型、名称与强度档位，保留已保存的分工和强度。模型目录是快照，列表中的模型可能已下线或无额度。手动选择不在快照里的模型时页面会给出提示。若看不到入口，检查 `magpie models opencode`、客户端模型可见性和 `magpie plugin builtin` 中的 `middleware` 与 `groups` 开关。
+更换供应商或新增模型后，在原目录运行 `node setup.mjs refresh`，会刷新页面里的候选模型、名称与强度档位，保留已保存的分工和强度。脚本除了解析 `magpie models` 中已暴露的模型，还会读取每个供应商的 `not shown` 列表，把未暴露的模型（例如 Armor 下的 `armor/opendesign-deepseek-v4.1-flash`、`armor/opendesign-deepseek-v4.1-flash-1214`）一并加入候选目录。模型目录是快照，列表中的模型可能已下线或无额度。手动选择不在快照里的模型时页面会给出提示。若看不到入口，检查 `magpie models opencode`、客户端模型可见性和 `magpie plugin builtin` 中的 `middleware` 与 `groups` 开关。
 
 ## 角色与默认推荐
 
@@ -84,7 +87,7 @@ python test/page.py
 
 - `npm test`：分类规则、计划步骤、模型与强度组合、协议字段映射、目录解析与默认强度推荐。
 - `npm run smoke`：用临时用户目录启动真实 Magpie 网关和回环模拟供应商，校验上游实际收到的模型和思考强度，包括四种协议、流式返回、双模型复核、计划切换，以及 `ultra`/`persistent` 档位。
-- `python test/page.py`：要求 Python Playwright 和 Chromium，启动隔离 Magpie Web，验证插件标签页加载、模型选择器、思考强度下拉、规则预览、开关保存、重新加载、窄屏布局。
+- `python test/page.py`：要求 Python Playwright 和 Chromium，启动隔离 Magpie Web、回环模拟供应商和插件本机服务，验证右上角刷新能发现新出现的未暴露模型、模型选择器、思考强度下拉、规则预览、开关保存、重新加载、窄屏布局。
 
 后两条均不使用真实模型账号。
 

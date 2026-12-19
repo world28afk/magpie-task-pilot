@@ -1,4 +1,4 @@
-"""Exercise the Task Pilot Magpie plugin page with a temporary profile and Chromium."""
+"""Exercise the Task Pilot tab, its local service, and catalog refresh with a temporary profile."""
 import json
 import os
 import secrets
@@ -6,6 +6,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from playwright.sync_api import sync_playwright, expect
 
@@ -23,28 +25,51 @@ def check(home):
     env = {k: os.environ[k] for k in ('PATH', 'SystemRoot') if k in os.environ}
     env.update({k: home for k in ('TEMP', 'TMP', 'USERPROFILE', 'HOME', 'LOCALAPPDATA', 'APPDATA')})
     addr = address()
-    env.update(MAGPIE_ADDR=address(), MAGPIE_WEB_KEY=secrets.token_hex(24), XDG_CONFIG_HOME=str(Path(home) / '.config'))
+    svc_port = int(address().split(':')[1])
+    env.update(MAGPIE_ADDR=address(), MAGPIE_WEB_KEY=secrets.token_hex(24),
+               TASK_PILOT_SERVICE_PORT=str(svc_port),
+               XDG_CONFIG_HOME=str(Path(home) / '.config'))
+    vendor_models = ['gpt-local', 'deepseek-flash', 'gemini-helium', 'claude-opus', 'claude-sonnet']
+
+    class Vendor(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = json.dumps({'object': 'list', 'data': [{'id': m, 'object': 'model'} for m in vendor_models]}).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    vendor = ThreadingHTTPServer(('127.0.0.1', 0), Vendor)
+    threading.Thread(target=vendor.serve_forever, daemon=True).start()
 
     def cli(*args):
-        return subprocess.check_output([BIN, *args], env=env, cwd=home, timeout=20, encoding='utf-8')
+        return subprocess.check_output([BIN, *args], env=env, cwd=home, timeout=30, encoding='utf-8')
 
     cli('plugin', 'add', str(ROOT))
-    cli('provider', 'add', 'demo', 'url=http://' + address() + '/v1', 'key=localtest',
-        'models=gpt-local,deepseek-flash,gemini-helium,claude-opus,claude-sonnet')
+    cli('provider', 'add', 'demo', 'url=http://127.0.0.1:%d/v1' % vendor.server_port, 'key=localtest',
+        'models=' + ','.join(vendor_models))
     subprocess.run(['node', 'setup.mjs', 'install'], env=env, cwd=ROOT, check=True, timeout=60)
     initial = json.loads(cli('plugin', 'options', str(ROOT)))
+    initial['servicePort'] = svc_port
+    cli('plugin', 'options', str(ROOT), json.dumps(initial))
     assert initial['models']['frontend'] == 'demo/gemini-helium'
     assert initial['efforts']['frontend']
     assert initial['models']['test'] == 'demo/claude-sonnet'
+    assert len(initial['catalog']) == 5
     server = subprocess.Popen([BIN, 'web', '--no-open', '--gateway', '--addr', addr], cwd=home, env=env,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
             page = browser.new_page(viewport={'width': 1160, 'height': 1000}, locale='zh-CN')
-            page.set_default_timeout(10000)
+            page.set_default_timeout(15000)
             errors = []
             page.on('pageerror', lambda e: errors.append(str(e)))
+
             def dismiss(wait=False):
                 if wait:
                     try:
@@ -75,6 +100,17 @@ def check(home):
             expect(frame.locator('#model-frontend .picker-sub')).to_have_text('demo/gemini-helium')
             expect(frame.locator('#effort-frontend')).to_have_value(initial['efforts']['frontend'])
             expect(frame.locator('#tab-roles')).to_have_attribute('aria-selected', 'true')
+            expect(frame.locator('#catalogBadge')).to_have_text('5')
+
+            # Add a new vendor model while the page is open. The refresh button must scan
+            # Magpie (including its unexposed "not shown" list) and show it without a restart.
+            vendor_models.append('new-hidden-model')
+            cli('provider', 'models', 'demo')
+            frame.locator('#refreshBtn').click()
+            expect(frame.locator('#catalogBadge')).to_have_text('6', timeout=20000)
+            expect(frame.locator('#toast')).to_contain_text('模型目录已刷新')
+            saved_catalog = json.loads(cli('plugin', 'options', str(ROOT)))['catalog']
+            assert any(item['id'] == 'demo/new-hidden-model' for item in saved_catalog)
 
             # Pick another model in the floating picker.
             frame.locator('#model-frontend').click()
@@ -90,6 +126,7 @@ def check(home):
             saved = json.loads(cli('plugin', 'options', str(ROOT)))
             assert saved['models']['frontend'] == 'demo/gpt-local'
             assert saved['efforts']['frontend'] == 'high'
+            assert saved.get('servicePort') == svc_port
 
             # Preview uses live unsaved choices.
             frame.locator('#tab-preview').click()
@@ -107,7 +144,7 @@ def check(home):
             expect(frame.locator('#panel-settings')).to_be_visible()
             frame.locator('#followPlanToggle').click()
             expect(frame.locator('#followPlanToggle')).to_have_attribute('aria-pressed', 'true')
-            page.wait_for_timeout(1300)
+            expect(frame.locator('#saveStatus')).to_contain_text('已保存')
             saved = json.loads(cli('plugin', 'options', str(ROOT)))
             assert saved['followPlan'] is True
 
@@ -128,8 +165,9 @@ def check(home):
             assert frame.locator('body').evaluate('b => b.scrollWidth <= b.clientWidth')
             assert not errors, errors
             browser.close()
-            print('OK Task Pilot tab: picker, effort, preview, settings, reload, compact layout')
+            print('OK Task Pilot tab: refresh, picker, effort, preview, settings, reload, compact layout')
     finally:
+        vendor.shutdown()
         if server.poll() is None:
             if os.name == 'nt':
                 subprocess.run(['taskkill.exe', '/PID', str(server.pid), '/T', '/F'], stdout=subprocess.DEVNULL)

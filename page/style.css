@@ -246,6 +246,14 @@ button:disabled {
   height: 14px;
 }
 
+.icon-button.loading svg {
+  animation: tp-spin .8s linear infinite;
+}
+
+@keyframes tp-spin {
+  to { transform: rotate(360deg); }
+}
+
 .state-view {
   display: grid;
   place-items: center;

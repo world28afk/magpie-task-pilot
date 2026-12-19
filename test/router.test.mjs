@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { onRequest } from '../router.mjs'
-import { suggest, catalog, parseCatalog, suggestEfforts } from '../setup.mjs'
+import { suggest, catalog, parseCatalog, parseHiddenModels, parseModelName, parseModelEfforts, suggestEfforts } from '../setup.mjs'
 import '../page/engine.js'
 const { decide, entry, roles, valid, validEffort, splitModelEffort, fitEffort, applyEffort } = globalThis.TaskPilot
 const models = Object.fromEntries(Object.keys(roles).map(role => [role, 'provider/' + role]))
@@ -152,4 +152,21 @@ test('installer parses Magpie output with names and reasoning levels', () => {
   assert.ok(items.find(i => i.id === chosen.general).levels.includes(efforts.general))
   assert.deepEqual([...new Set(Object.values(suggest(['demo/solo'])))], ['demo/solo'])
   assert.throws(() => suggest(['group/team']))
+})
+
+test('discovers unexposed provider models from magpie provider output', () => {
+  const armor = `  Armor  armor\n  models     24 exposed of 27 from armor · fetched 1m ago\n  not shown  opendesign-deepseek-v4.1-flash, opendesign-deepseek-v4.1-flash-1214, gpt-6.3-reverse · none picked, so only the first 24 · magpie provider models armor +<model> exposes one`
+  assert.deepEqual(parseHiddenModels(armor, 'armor'), [
+    'armor/opendesign-deepseek-v4.1-flash',
+    'armor/opendesign-deepseek-v4.1-flash-1214',
+    'armor/gpt-6.3-reverse'
+  ])
+  const truncated = `  not shown  a, b, c, d, e, f, g, h … 9 more · not picked · magpie provider models opendesign +<model> exposes one`
+  assert.deepEqual(parseHiddenModels(truncated, 'opendesign'), ['opendesign/a', 'opendesign/b', 'opendesign/c', 'opendesign/d', 'opendesign/e', 'opendesign/f', 'opendesign/g', 'opendesign/h'])
+  assert.deepEqual(parseHiddenModels('models 24 exposed of 27', 'armor'), [])
+  assert.deepEqual(parseHiddenModels('not shown  tab_flash_lite_preview, gpt-image-1, deepseek-v4.1-flash', 'p'), ['p/deepseek-v4.1-flash'])
+  assert.equal(parseModelName('OpenDesign · DeepSeek V4.1 Flash · armor/opendesign-deepseek-v4.1-flash · its own name\n', 'armor/opendesign-deepseek-v4.1-flash'), 'OpenDesign · DeepSeek V4.1 Flash')
+  assert.deepEqual(parseModelEfforts('low high max · all offered\n'), ['low', 'high', 'max'])
+  assert.deepEqual(parseModelEfforts('low medium high xhigh max ultra persistent · all offered\n'), ['low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent'])
+  assert.deepEqual(parseModelEfforts('no efforts\n'), [])
 })

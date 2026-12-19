@@ -6,7 +6,8 @@ import './page/engine.js'
 const root = dirname(fileURLToPath(import.meta.url))
 const { entry, roles, allEfforts, defaultEfforts, valid, validEffort, fitEffort, decide } = globalThis.TaskPilot
 const roleGroupID = role => `task-pilot-${role}`
-export const binary = process.platform === 'win32' ? 'magpie.com' : 'magpie'
+export const binary = process.env.TASK_PILOT_MAGPIE || process.env.MAGPIE_CLI ||
+  (process.platform === 'win32' ? 'magpie.com' : 'magpie')
 
 function magpie(...args) {
   const result = spawnSync(binary, args, { encoding: 'utf8', timeout: 60000, maxBuffer: 16 * 1024 * 1024 })
@@ -67,6 +68,79 @@ export function parseCatalog(output) {
     }
   }
   return items
+}
+
+function stripAnsi(text) {
+  return String(text || '').replace(/\x1b\[[0-9;]*m/g, '')
+}
+
+function modelCandidate(id) {
+  return valid(id) && !/^(?:office|image|video|audio)\//i.test(id) &&
+    !/(?:-image\b|nano-banana|[\/-]tab[_-]|embedding|rerank|tts\b)/i.test(id)
+}
+
+export function parseHiddenModels(text, providerId) {
+  const line = stripAnsi(text).split(/\r?\n/).find(l => /^\s*not shown\s+/.test(l))
+  if (!line) return []
+  const body = line.replace(/^\s*not shown\s+/, '').split(/\s+·\s+/)[0]
+  const beforeMore = body.split(/…|\.\.\./)[0]
+  const ids = []
+  for (const raw of beforeMore.split(',').map(s => s.trim()).filter(Boolean)) {
+    const full = raw.includes('/') ? raw : `${providerId}/${raw}`
+    if (!ids.includes(full) && modelCandidate(full)) ids.push(full)
+  }
+  return ids
+}
+
+export function parseModelName(text, id) {
+  const line = stripAnsi(text).trim().split(/\r?\n/)[0] || ''
+  const marker = ` · ${id} · `
+  const at = line.indexOf(marker)
+  return (at >= 0 ? line.slice(0, at) : line.split(/\s+·\s+/)[0]).trim()
+}
+
+export function parseModelEfforts(text) {
+  const line = stripAnsi(text).trim().split(/\r?\n/)[0] || ''
+  return line.split(/\s+·\s+/)[0].trim().split(/\s+/).map(s => s.toLowerCase()).filter(s => allEfforts.includes(s))
+}
+
+// `magpie models` lists only exposed models. Parse each installed provider's "not shown" line
+// (e.g. Armor's unexposed opendesign-deepseek-*) and read its name and effort levels via CLI.
+function discoverHidden(items, seen, known = []) {
+  const providers = [...new Set(items.filter(i => !i.id.startsWith('group/')).map(i => i.id.split('/')[0]))]
+  const cache = new Map((Array.isArray(known) ? known : [])
+    .filter(item => item && typeof item === 'object' && typeof item.id === 'string')
+    .map(item => [item.id, item]))
+  const added = []
+  for (const pid of providers) {
+    let report = ''
+    try { report = magpie('provider', pid) } catch { continue }
+    const group = items.find(i => i.id.startsWith(pid + '/'))?.group || pid
+    for (const id of parseHiddenModels(report, pid)) {
+      if (seen.has(id) || id === entry) continue
+      seen.add(id)
+      let name = id.slice(pid.length + 1)
+      let levels = []
+      const prev = cache.get(id)
+      if (prev && typeof prev.name === 'string' && Array.isArray(prev.levels) &&
+          (prev.levels.length > 0 || prev.name !== id.slice(pid.length + 1))) {
+        name = prev.name
+        levels = prev.levels.map(validEffort).filter(Boolean)
+      } else {
+        try { name = parseModelName(magpie('model', 'name', id), id) || name } catch {}
+        try { levels = parseModelEfforts(magpie('model', 'efforts', id)) } catch {}
+      }
+      added.push({ id, name, group, levels })
+    }
+  }
+  return added
+}
+
+function readCatalog(output = magpie('models'), known = []) {
+  const exposed = parseCatalog(output)
+  const seen = new Set(exposed.map(item => item.id))
+  const items = [...exposed, ...discoverHidden(exposed, seen, known)]
+  return { exposed, items }
 }
 
 export function catalog(output) {
@@ -159,26 +233,24 @@ function unwrapLegacyRoleGroups(old) {
   return { models, removed: toRemove }
 }
 
-function install(refresh) {
-  const existing = state()
-  if (!existing.plugin && refresh) throw new Error('当前目录未安装，请先运行 node setup.mjs install')
-  const old = existing.plugin ? readOptions() : {}
-  const unwrapped = unwrapLegacyRoleGroups(old)
-  const output = magpie('models')
-  const items = parseCatalog(output)
+// Rebuild the options from Magpie's current model catalog while keeping the user's
+// model/effort selections and unrelated options (such as servicePort).
+export function refreshedOptions(old = {}, output = magpie('models')) {
+  const { exposed, items } = readCatalog(output, old.catalog)
   const ids = items.map(item => item.id)
-  const auto = suggest(ids)
-  const models = unwrapped.models || old.models || auto
+  // Automatic defaults and entry-group fallback members use exposed models;
+  // unexposed models stay selectable in the page for explicit assignment.
+  const auto = suggest(exposed.length ? exposed.map(item => item.id) : ids)
+  const models = old.models || auto
   const defaultLv = suggestEfforts(models, items)
   const efforts = {}
   for (const role of Object.keys(roles)) {
-    if (old.efforts && Object.hasOwn(old.efforts, role)) {
-      efforts[role] = validEffort(old.efforts[role])
-    } else {
-      efforts[role] = defaultLv[role] || ''
-    }
+    efforts[role] = old.efforts && Object.hasOwn(old.efforts, role)
+      ? validEffort(old.efforts[role])
+      : (defaultLv[role] || '')
   }
   const options = {
+    ...old,
     enabled: old.enabled !== false,
     followPlan: old.followPlan === true,
     log: old.log === true,
@@ -186,6 +258,20 @@ function install(refresh) {
     efforts,
     catalog: items
   }
+  delete options.nativeGroups
+  return { options, auto, ids }
+}
+
+function install(refresh) {
+  const existing = state()
+  if (!existing.plugin && refresh) throw new Error('当前目录未安装，请先运行 node setup.mjs install')
+  const old = existing.plugin ? readOptions() : {}
+  const unwrapped = unwrapLegacyRoleGroups(old)
+  const output = magpie('models')
+  const base = { ...old }
+  if (unwrapped.models) base.models = unwrapped.models
+  const { options, auto, ids } = refreshedOptions(base, output)
+  const { models, efforts, catalog: items } = options
   if (!existing.plugin && output.split(/\s+/).includes(entry)) {
     throw new Error(`${entry} 已存在，未覆盖。请先检查 magpie group task-pilot。`)
   }
@@ -210,8 +296,8 @@ function install(refresh) {
 // Create an opt-in native group. Its failover and final-answer review run inside Magpie.
 function pair(role, reviewer) {
   const options = readOptions()
-  const items = parseCatalog(magpie('models'))
-  const ids = items.map(item => item.id)
+  const { exposed, items } = readCatalog(magpie('models'), options.catalog)
+  const ids = exposed.map(item => item.id)
   const main = options.models?.[role]
   const second = reviewer || options.models?.review
   if (!Object.hasOwn(roles, role) || role === 'review' || main === second ||

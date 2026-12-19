@@ -25,13 +25,29 @@
     pickerRole: null,
     pickerTrigger: null,
     pickerQuery: '',
-    saveTimer: null,
     statusTimer: null,
-    toastTimer: null,
-    lastSavedAt: 0,
-    saving: false,
-    pendingSave: false
+    toastTimer: null
   }
+  const serviceBase = new URL('./', location.href)
+  const apiToken = window.__TASK_PILOT_TOKEN__ || ''
+  async function request(name, init = {}) {
+    const headers = { ...(init.headers || {}), 'x-task-pilot-token': apiToken }
+    if (init.body !== undefined) headers['content-type'] = 'application/json'
+    const res = await fetch(new URL(name, serviceBase), { ...init, headers, cache: 'no-store' })
+    const text = await res.text()
+    let data = null
+    try { data = text ? JSON.parse(text) : null } catch {}
+    if (!res.ok) throw new Error(String(data?.error || text || ('HTTP ' + res.status)))
+    return data
+  }
+  const api = {
+    get: () => request('api/options'),
+    set: opts => request('api/options', { method: 'POST', body: JSON.stringify(opts) }),
+    refresh: () => request('api/refresh', { method: 'POST', body: '{}' })
+  }
+  let saveTimer = null
+  let saveChain = Promise.resolve()
+  let savePending = false
 
   function normalizeCatalog(raw) {
     const list = []
@@ -86,26 +102,8 @@
     return { name: modelId.slice(modelId.indexOf('/') + 1) || modelId, id: modelId, missing: state.catalog.length > 0 }
   }
 
-  function scheduleSave(immediate) {
-    state.pendingSave = true
-    setSaveStatus('保存中…', false)
-    clearTimeout(state.saveTimer)
-    const elapsed = Date.now() - state.lastSavedAt
-    const wait = Math.max(immediate ? 80 : 220, 1120 - elapsed)
-    state.saveTimer = setTimeout(flushSave, wait)
-  }
-
-  async function flushSave() {
-    if (state.saving || !state.pendingSave) return
-    const elapsed = Date.now() - state.lastSavedAt
-    if (elapsed < 1080) {
-      clearTimeout(state.saveTimer)
-      state.saveTimer = setTimeout(flushSave, 1120 - elapsed)
-      return
-    }
-    state.saving = true
-    state.pendingSave = false
-    const payload = {
+  function currentPayload() {
+    return {
       ...state.options,
       enabled: state.options.enabled !== false,
       followPlan: state.options.followPlan === true,
@@ -113,37 +111,53 @@
       models: { ...(state.options.models || {}) },
       efforts: { ...(state.options.efforts || {}) }
     }
-    try {
-      const saved = await magpie.options.set(payload)
-      state.lastSavedAt = Date.now()
-      if (saved && typeof saved === 'object' && !state.pendingSave) {
-        state.options = {
-          enabled: saved.enabled !== false,
-          followPlan: saved.followPlan === true,
-          log: saved.log === true,
-          models: { ...(saved.models || {}) },
-          efforts: { ...(saved.efforts || {}) },
-          catalog: Array.isArray(saved.catalog) ? saved.catalog : state.options.catalog
-        }
+  }
+
+  function applyRawOptions(raw) {
+    const opts = raw && typeof raw === 'object' ? raw : {}
+    const normalized = normalizeCatalog(opts.catalog)
+    state.catalog = normalized.list
+    state.catalogMap = normalized.map
+    state.options = {
+      ...opts,
+      enabled: opts.enabled !== false,
+      followPlan: opts.followPlan === true,
+      log: opts.log === true,
+      models: { ...(opts.models || {}) },
+      efforts: { ...(opts.efforts || {}) },
+      catalog: normalized.list
+    }
+  }
+
+  function scheduleSave() {
+    savePending = true
+    setSaveStatus('保存中…', false)
+    clearTimeout(saveTimer)
+    saveTimer = setTimeout(() => { saveTimer = null; flushSave() }, 220)
+  }
+
+  function flushSave() {
+    if (!savePending) return saveChain
+    savePending = false
+    const payload = currentPayload()
+    saveChain = saveChain.then(() => api.set(payload)).then(saved => {
+      if (saved && typeof saved === 'object' && !savePending) {
+        state.options.catalog = Array.isArray(saved.catalog) ? saved.catalog : state.options.catalog
       }
       setSaveStatus('已保存', false)
       clearTimeout(state.statusTimer)
-      state.statusTimer = setTimeout(() => { if (!state.pendingSave) setSaveStatus('', false) }, 1800)
-    } catch (error) {
-      const msg = String(error?.message || error)
-      if (/once a second|429/i.test(msg)) {
-        state.pendingSave = true
-        state.lastSavedAt = Date.now()
-        clearTimeout(state.saveTimer)
-        state.saveTimer = setTimeout(flushSave, 1180)
-      } else {
-        setSaveStatus('保存失败', true)
-        showToast('保存失败：' + msg, true)
-      }
-    } finally {
-      state.saving = false
-      if (state.pendingSave) scheduleSave(false)
-    }
+      state.statusTimer = setTimeout(() => { if (!savePending) setSaveStatus('', false) }, 1800)
+    }).catch(error => {
+      setSaveStatus('保存失败', true)
+      showToast('保存失败：' + String(error?.message || error), true)
+    })
+    return saveChain
+  }
+
+  async function settleSaves() {
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null }
+    if (savePending) flushSave()
+    await saveChain
   }
 
   function setActiveTab(name) {
@@ -438,7 +452,7 @@
     if (!list.childElementCount) {
       const empty = document.createElement('div')
       empty.className = 'picker-empty'
-      empty.textContent = state.catalog.length ? '没有匹配的模型（可直接输入 provider/model）' : '暂无候选，请运行 node setup.mjs refresh'
+      empty.textContent = state.catalog.length ? '没有匹配的模型（可直接输入 provider/model）' : '暂无候选，请点击右上角刷新'
       list.appendChild(empty)
     }
   }
@@ -499,19 +513,8 @@
 
   async function loadOptions(showFeedback) {
     try {
-      const raw = await magpie.options.get()
-      const opts = raw && typeof raw === 'object' ? raw : {}
-      const normalized = normalizeCatalog(opts.catalog)
-      state.catalog = normalized.list
-      state.catalogMap = normalized.map
-      state.options = {
-        enabled: opts.enabled !== false,
-        followPlan: opts.followPlan === true,
-        log: opts.log === true,
-        models: { ...(opts.models || {}) },
-        efforts: { ...(opts.efforts || {}) },
-        catalog: normalized.list
-      }
+      const raw = await api.get()
+      applyRawOptions(raw)
       $('loadingState').hidden = true
       $('errorState').hidden = true
       $('appContent').hidden = false
@@ -521,6 +524,30 @@
       $('loadingState').hidden = true
       $('errorState').hidden = false
       $('errorMessage').textContent = '读取配置失败：' + String(error?.message || error)
+    }
+  }
+
+  async function refreshCatalog() {
+    const btn = $('refreshBtn')
+    if (btn.disabled) return
+    btn.disabled = true
+    btn.classList.add('loading')
+    setSaveStatus('扫描模型…', false)
+    try {
+      await settleSaves()
+      const raw = await api.refresh()
+      applyRawOptions(raw)
+      render()
+      setSaveStatus('已刷新', false)
+      clearTimeout(state.statusTimer)
+      state.statusTimer = setTimeout(() => setSaveStatus('', false), 2000)
+      showToast('模型目录已刷新')
+    } catch (error) {
+      setSaveStatus('刷新失败', true)
+      showToast('刷新失败：' + String(error?.message || error), true)
+    } finally {
+      btn.disabled = false
+      btn.classList.remove('loading')
     }
   }
 
@@ -572,7 +599,7 @@
 
     $('openRolesBtn').addEventListener('click', () => setActiveTab('roles'))
     $('previewInput').addEventListener('input', renderPreview)
-    $('refreshBtn').addEventListener('click', () => loadOptions(true))
+    $('refreshBtn').addEventListener('click', refreshCatalog)
     $('retryBtn').addEventListener('click', () => loadOptions(false))
     $('sharedPickerSearch').addEventListener('input', ev => {
       state.pickerQuery = ev.target.value
@@ -603,7 +630,6 @@
   async function init() {
     renderStatic()
     bindEvents()
-    await magpie.ready
     await loadOptions(false)
   }
 
